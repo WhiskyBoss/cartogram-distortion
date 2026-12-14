@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>變形地圖 Cartogram Distortion</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#101820;color:#e8eef4}
+header{padding:20px 16px 6px;max-width:1080px;margin:auto}h1{margin:0;font-size:clamp(24px,5vw,38px)}
+.sub{color:#9fb4c4;margin:6px 0}.wrap{max-width:1080px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+@media(min-width:860px){.wrap{grid-template-columns:300px 1fr}}
+.card{background:#182431;border:1px solid #2a3d50;border-radius:14px;padding:16px}
+label{display:block;margin:12px 0 4px;color:#bcd0df;font-size:14px}select,input[type=range]{width:100%}
+select,button{background:#0e1620;color:#e8eef4;border:1px solid #38506a;border-radius:9px;padding:10px;font-size:15px}
+button{cursor:pointer;background:#176b87;border-color:#2b93b3;font-weight:700}button.alt{background:#24384c}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.row button{flex:1}
+canvas{width:100%;height:auto;background:#0b121a;border-radius:10px;display:block}
+.stat{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}.stat div{background:#0e1620;border-radius:9px;padding:10px}
+.stat b{font-size:20px;display:block}.stat span{color:#93a9ba;font-size:12px}
+.note{color:#9fb4c4;font-size:13px;line-height:1.65}footer{max-width:1080px;margin:auto;padding:0 16px 26px;color:#7f95a7;font-size:13px;line-height:1.7}
+.legend{display:flex;gap:6px;align-items:center;font-size:12px;color:#9fb4c4;margin-top:8px}
+.bar{flex:1;height:10px;border-radius:5px;background:linear-gradient(90deg,#2b6cb0,#38b2ac,#ecc94b,#dd6b20,#c53030)}
+</style></head><body>
+<header><h1>🗺️ 變形地圖 Cartogram Distortion</h1>
+<p class="sub">讓每個區域的「面積」正比於數值，同時盡量保留相鄰關係。連續型（contiguous）以擴散式面積等化迭代變形共享頂點網格；Dorling 模式則把區域換成不重疊的圓。</p></header>
+<div class="wrap">
+<section class="card">
+<label for="dataset">示範資料集（合成網格區域）</label>
+<select id="dataset">
+<option value="pop">人口集中型（少數區域超大）</option>
+<option value="income">所得分布型（梯度）</option>
+<option value="random">隨機種子型</option>
+<option value="equal">均勻型（幾乎不變形）</option>
+</select>
+<label for="mode">變形模式</label>
+<select id="mode"><option value="contiguous">連續型 Contiguous（Gastner–Newman 風格迭代）</option>
+<option value="dorling">Dorling 圓形圖</option></select>
+<label for="damping">每步阻尼 damping：<span id="dampVal">0.60</span></label>
+<input id="damping" type="range" min="0.1" max="1" step="0.05" value="0.6">
+<label for="steps">自動迭代步數：<span id="stepVal">40</span></label>
+<input id="steps" type="range" min="1" max="120" step="1" value="40">
+<div class="row"><button id="runBtn">▶ 播放變形</button><button id="stepBtn" class="alt">單步迭代</button></div>
+<div class="row"><button id="resetBtn" class="alt">↺ 重置地圖</button></div>
+<div class="stat">
+<div><b id="iterOut">0</b><span>已迭代次數</span></div>
+<div><b id="errOut">—</b><span>平均面積誤差</span></div>
+<div><b id="maxErrOut">—</b><span>最大單區誤差</span></div>
+<div><b id="adjOut">—</b><span>相鄰關係保留</span></div>
+</div>
+<p class="note">原理：每區目標面積 = 總面積 ×（該區值 ÷ 總值）。每步把每個多邊形依 √(目標/目前) 圍繞其形心縮放，共享頂點取相鄰區域提案的平均（擴散平滑），再把總面積正規化回原值。Dorling 模式以斥力解重疊、引力拉回原形心。</p>
+</section>
+<section class="card">
+<canvas id="map" width="720" height="520" aria-label="變形地圖畫布"></canvas>
+<div class="legend"><span>值小</span><div class="bar"></div><span>值大</span></div>
+<p class="note" id="info">點按任一區域查看其數值、目前面積與目標面積。</p>
+<canvas id="chart" width="720" height="150" aria-label="面積誤差收斂圖"></canvas>
+<p class="note">上方小圖：平均面積誤差隨迭代次數的收斂曲線。誤差 = mean(|目前面積 − 目標面積| / 目標面積)。</p>
+</section>
+</div>
+<footer>免責聲明：非營利教育用途，教學示意，示範資料非官方。本站區域、數值皆為合成示範資料，不代表任何真實行政區或統計；演算法為教學簡化版（非 Gastner–Newman 原始擴散方程求解器）。</footer>
+<script>
+"use strict";
+var COLS=6,ROWS=4;
+var NAMES=["北港區","臨海區","山麓區","平原區","河口區","丘陵區","港灣區","都會區","田野區","湖畔區","工業區","文教區","漁村區","果園區","商業區","溫泉區","礦山區","新市區","舊城區","機場區","大學區","濕地","森林區","離島區"];
+function seeded(seed){var s=seed>>>0;return function(){s=(s*1664525+1013904223)>>>0;return s/4294967296;};}
+function datasetValues(name){
+ if(name==="income"){var v=[];for(var r=0;r<ROWS;r++)for(var c=0;c<COLS;c++)v.push(Math.round(15+c*14+r*6));return v;}
+ if(name==="random"){var rnd=seeded(20261214),v2=[];for(var i=0;i<COLS*ROWS;i++)v2.push(8+Math.round(rnd()*92));return v2;}
+ if(name==="equal"){var v3=[];for(var j=0;j<COLS*ROWS;j++)v3.push(45+((j*7)%11));return v3;}
+ return [90,20,15,60,10,30,25,80,12,18,55,22,14,28,70,16,24,95,40,11,33,48,19,26];
+}
+function makeState(cols,rows,values){
+ var verts=[];for(var j=0;j<=rows;j++)for(var i=0;i<=cols;i++)verts.push({x:i,y:j});
+ var circles=[];var maxV=Math.max.apply(null,values);
+ for(var r=0;r<rows;r++)for(var c=0;c<cols;c++){var idx=r*cols+c;
+  circles.push({x:c+0.5,y:r+0.5,ox:c+0.5,oy:r+0.5,r:0.8*Math.sqrt(values[idx]/maxV)});}
+ return {cols:cols,rows:rows,values:values.slice(),verts:verts,circles:circles,iterations:0,history:[]};
+}
+function cellVertexIds(s,c,r){var w=s.cols+1;return [r*w+c,r*w+c+1,(r+1)*w+c+1,(r+1)*w+c];}
+function polygonArea(p){var a=0;for(var i=0;i<p.length;i++){var q=p[(i+1)%p.length];a+=p[i].x*q.y-q.x*p[i].y;}return Math.abs(a/2);}
+function cellAreas(s){var out=[];for(var r=0;r<s.rows;r++)for(var c=0;c<s.cols;c++)
+ out.push(polygonArea(cellVertexIds(s,c,r).map(function(id){return s.verts[id];})));return out;}
+function targetAreas(s){var total=s.cols*s.rows,sum=s.values.reduce(function(a,b){return a+b;},0);
+ return s.values.map(function(v){return v/sum*total;});}
+function areaError(s){var A=cellAreas(s),T=targetAreas(s),sum=0;
+ for(var i=0;i<A.length;i++)sum+=Math.abs(A[i]-T[i])/T[i];return sum/A.length;}
+function maxAreaError(s){var A=cellAreas(s),T=targetAreas(s),m=0;
+ for(var i=0;i<A.length;i++)m=Math.max(m,Math.abs(A[i]-T[i])/T[i]);return m;}
+/* One diffusion-style area-equalization step: scale each cell toward its
+   target area about its centroid, average shared-vertex proposals
+   (diffusion smoothing), renormalize total area. */
+function cartogramStep(s,damping){
+ var damp=(damping==null?0.6:damping),A=cellAreas(s),T=targetAreas(s);
+ var prop=s.verts.map(function(){return[];});
+ for(var r=0;r<s.rows;r++)for(var c=0;c<s.cols;c++){
+  var idx=r*s.cols+c,ids=cellVertexIds(s,c,r),p=ids.map(function(id){return s.verts[id];});
+  var cx=0,cy=0;p.forEach(function(q){cx+=q.x/4;cy+=q.y/4;});
+  var f=Math.sqrt(T[idx]/Math.max(A[idx],1e-9));f=1+(f-1)*damp;
+  f=Math.max(0.6,Math.min(1.7,f));
+  ids.forEach(function(id,k){prop[id].push({x:cx+(p[k].x-cx)*f,y:cy+(p[k].y-cy)*f});});
+ }
+ s.verts=s.verts.map(function(v,i){var ps=prop[i],x=0,y=0;
+  ps.forEach(function(q){x+=q.x/ps.length;y+=q.y/ps.length;});return{x:x,y:y};});
+ var tot=cellAreas(s).reduce(function(a,b){return a+b;},0),want=s.cols*s.rows;
+ var f2=Math.sqrt(want/Math.max(tot,1e-9)),gx=0,gy=0;
+ s.verts.forEach(function(v){gx+=v.x/s.verts.length;gy+=v.y/s.verts.length;});
+ s.verts=s.verts.map(function(v){return{x:gx+(v.x-gx)*f2,y:gy+(v.y-gy)*f2};});
+ s.iterations++;s.history.push(areaError(s));return s;
+}
+/* Dorling: repulsion to resolve overlaps + weak spring to origin. */
+function dorlingStep(s){
+ var cs=s.circles;
+ for(var i=0;i<cs.length;i++)for(var j=i+1;j<cs.length;j++){
+  var a=cs[i],b=cs[j],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1e-6,min=a.r+b.r;
+  if(d<min){var push=(min-d)/2/d;a.x-=dx*push;a.y-=dy*push;b.x+=dx*push;b.y+=dy*push;}
+ }
+ cs.forEach(function(c){c.x+=(c.ox-c.x)*0.02;c.y+=(c.oy-c.y)*0.02;});
+ s.iterations++;return s;
+}
+function dorlingOverlap(s){var cs=s.circles,m=0;
+ for(var i=0;i<cs.length;i++)for(var j=i+1;j<cs.length;j++){
+  var d=Math.hypot(cs[j].x-cs[i].x,cs[j].y-cs[i].y);
+  m=Math.max(m,cs[i].r+cs[j].r-d);}return m;}
+function adjacencyPairs(s){var pairs=[];
+ for(var r=0;r<s.rows;r++)for(var c=0;c<s.cols;c++){var i=r*s.cols+c;
+  if(c+1<s.cols)pairs.push([i,i+1]);if(r+1<s.rows)pairs.push([i,i+s.cols]);}
+ return pairs;}
+/* ---- UI ---- */
+var state=makeState(COLS,ROWS,datasetValues("pop"));
+state.history=[areaError(state)];
+var mode="contiguous",timer=null,selected=-1;
+function $(id){return document.getElementById(id);}
+function colorFor(v,min,max){var t=(v-min)/Math.max(1e-9,max-min);
+ var stops=[[43,108,176],[56,178,172],[236,201,75],[221,107,32],[197,48,49]];
+ var x=t*(stops.length-1),i=Math.min(stops.length-2,Math.floor(x)),f=x-i;
+ var c=stops[i].map(function(a,k){return Math.round(a+(stops[i+1][k]-a)*f);});
+ return "rgb("+c.join(",")+")";}
+function project(s,w,h){
+ var pts=mode==="dorling"?s.circles:s.verts;
+ var xs=pts.map(function(p){return p.x;}),ys=pts.map(function(p){return p.y;});
+ var minX=Math.min.apply(null,xs)-0.35,maxX=Math.max.apply(null,xs)+0.35;
+ var minY=Math.min.apply(null,ys)-0.35,maxY=Math.max.apply(null,ys)+0.35;
+ var sc=Math.min(w/(maxX-minX),h/(maxY-minY));
+ return function(p){return{x:(p.x-minX)*sc+(w-(maxX-minX)*sc)/2,
+  y:(p.y-minY)*sc+(h-(maxY-minY)*sc)/2,scale:sc};};
+}
+function draw(){
+ var cv=$("map");if(!cv)return;var ctx=cv.getContext&&cv.getContext("2d");if(!ctx)return;
+ ctx.clearRect(0,0,cv.width,cv.height);
+ var proj=project(state,cv.width,cv.height);
+ var min=Math.min.apply(null,state.values),max=Math.max.apply(null,state.values);
+ if(mode==="dorling"){
+  state.circles.forEach(function(c,i){var p=proj(c);
+   ctx.beginPath();ctx.arc(p.x,p.y,Math.max(2,c.r*p.scale),0,Math.PI*2);
+   ctx.fillStyle=colorFor(state.values[i],min,max);ctx.fill();
+   ctx.strokeStyle=i===selected?"#fff":"rgba(10,16,24,.7)";ctx.lineWidth=i===selected?3:1.5;ctx.stroke();
+   ctx.fillStyle="#0b121a";ctx.font="bold 12px system-ui";ctx.textAlign="center";
+   ctx.fillText(String(state.values[i]),p.x,p.y+4);});
+ }else{
+  for(var r=0;r<state.rows;r++)for(var c=0;c<state.cols;c++){
+   var idx=r*state.cols+c,ids=cellVertexIds(state,c,r);
+   ctx.beginPath();ids.forEach(function(id,k){var p=proj(state.verts[id]);
+    if(k===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);});ctx.closePath();
+   ctx.fillStyle=colorFor(state.values[idx],min,max);ctx.fill();
+   ctx.strokeStyle=idx===selected?"#fff":"rgba(10,16,24,.75)";
+   ctx.lineWidth=idx===selected?3:1.5;ctx.stroke();
+   var cx=0,cy=0;ids.forEach(function(id){var p=proj(state.verts[id]);cx+=p.x/4;cy+=p.y/4;});
+   ctx.fillStyle="rgba(8,14,20,.88)";ctx.font="bold 13px system-ui";ctx.textAlign="center";
+   ctx.fillText(String(state.values[idx]),cx,cy+4);}
+ }
+ drawChart();updateStats();
+}
+function drawChart(){
+ var cv=$("chart");if(!cv)return;var ctx=cv.getContext&&cv.getContext("2d");if(!ctx)return;
+ ctx.clearRect(0,0,cv.width,cv.height);var h=state.history;if(h.length<2)return;
+ var max=Math.max.apply(null,h)*1.1||1;
+ ctx.strokeStyle="#38b2ac";ctx.lineWidth=2.5;ctx.beginPath();
+ h.forEach(function(v,i){var x=14+i/(Math.max(1,h.length-1))*(cv.width-28);
+  var y=cv.height-16-(v/max)*(cv.height-34);
+  if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});ctx.stroke();
+ ctx.fillStyle="#9fb4c4";ctx.font="12px system-ui";ctx.textAlign="left";
+ ctx.fillText("平均面積誤差 "+(h[h.length-1]*100).toFixed(1)+"%",14,16);
+}
+function updateStats(){
+ $("iterOut").textContent=String(state.iterations);
+ $("errOut").textContent=(areaError(state)*100).toFixed(1)+"%";
+ $("maxErrOut").textContent=(maxAreaError(state)*100).toFixed(1)+"%";
+ $("adjOut").textContent=mode==="dorling"?"不保留（圓）":adjacencyPairs(state).length+" 對全保留";
+}
+function reset(){stopAnim();state=makeState(COLS,ROWS,datasetValues($("dataset").value));
+ state.history=[areaError(state)];selected=-1;
+ $("info").textContent="點按任一區域查看其數值、目前面積與目標面積。";draw();}
+function doStep(){var d=parseFloat($("damping").value);
+ if(mode==="dorling"){for(var i=0;i<8;i++)dorlingStep(state);state.history.push(areaError(state));}
+ else cartogramStep(state,d);
+ draw();}
+function stopAnim(){if(timer){clearInterval(timer);timer=null;$("runBtn").textContent="▶ 播放變形";}}
+function runAnim(){
+ if(timer){stopAnim();return;}
+ var remaining=parseInt($("steps").value,10);
+ $("runBtn").textContent="⏸ 暫停";
+ timer=setInterval(function(){if(remaining--<=0){stopAnim();return;}doStep();},70);
+}
+$("dataset").addEventListener("change",reset);
+$("mode").addEventListener("change",function(){mode=this.value;reset();});
+$("damping").addEventListener("input",function(){$("dampVal").textContent=Number(this.value).toFixed(2);});
+$("steps").addEventListener("input",function(){$("stepVal").textContent=this.value;});
+$("stepBtn").addEventListener("click",doStep);
+$("resetBtn").addEventListener("click",reset);
+$("runBtn").addEventListener("click",runAnim);
+$("map").addEventListener("click",function(ev){
+ var cv=$("map"),rect=cv.getBoundingClientRect();
+ var mx=(ev.clientX-rect.left)*(cv.width/Math.max(1,rect.width));
+ var my=(ev.clientY-rect.top)*(cv.height/Math.max(1,rect.height));
+ var proj=project(state,cv.width,cv.height),best=-1,bd=1e18;
+ var centers=[];
+ if(mode==="dorling")centers=state.circles;
+ else for(var r=0;r<state.rows;r++)for(var c=0;c<state.cols;c++){
+  var ids=cellVertexIds(state,c,r),x=0,y=0;
+  ids.forEach(function(id){x+=state.verts[id].x/4;y+=state.verts[id].y/4;});
+  centers.push({x:x,y:y});}
+ centers.forEach(function(p,i){var q=proj(p),d=Math.hypot(q.x-mx,q.y-my);
+  if(d<bd){bd=d;best=i;}});
+ if(best>=0){selected=best;var A=cellAreas(state),T=targetAreas(state);
+  $("info").textContent=NAMES[best]+"：值 "+state.values[best]+
+   "，目前面積 "+A[best].toFixed(3)+"，目標面積 "+T[best].toFixed(3)+
+   "（誤差 "+(Math.abs(A[best]-T[best])/T[best]*100).toFixed(1)+"%）";}
+ draw();
+});
+draw();
+window.__app={makeState:makeState,cartogramStep:cartogramStep,dorlingStep:dorlingStep,
+ dorlingOverlap:dorlingOverlap,cellAreas:cellAreas,targetAreas:targetAreas,
+ areaError:areaError,maxAreaError:maxAreaError,polygonArea:polygonArea,
+ adjacencyPairs:adjacencyPairs,datasetValues:datasetValues,
+ getState:function(){return state;},NAMES:NAMES};
+</script></body></html>
